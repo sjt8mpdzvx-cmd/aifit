@@ -42,8 +42,7 @@ st.title("운동 영상 분석")
 with st.sidebar:
     st.header("설정")
     exercise_type = st.selectbox("운동 종류", [
-        "푸시업", "풀업", "스쿼트", "사이드 레터럴 레이즈", "런지"
-    ])
+        "푸시업", "풀업"])
     extract_fps = st.slider("프레임 추출 FPS", min_value=1, max_value=3,
                             value=FRAME_EXTRACT_FPS)
     st.caption(f"해상도: {TARGET_RESOLUTION[0]}x{TARGET_RESOLUTION[1]} (FHD)")
@@ -149,15 +148,6 @@ if uploaded is not None:
         elif exercise_type == "풀업":
             counter = PullUpCounter()
             evaluator = PullUpEvaluator()
-        elif exercise_type == "스쿼트":
-            counter = SquatCounter()
-            evaluator = SquatEvaluator()
-        elif exercise_type == "사이드 레터럴 레이즈":
-            counter = LateralRaiseCounter()
-            evaluator = LateralRaiseEvaluator()
-        elif exercise_type == "런지":
-            counter = LungeCounter()
-            evaluator = LungeEvaluator()
         else:
             # 기본값 (혹은 에러 처리)
             counter = PushUpCounter()

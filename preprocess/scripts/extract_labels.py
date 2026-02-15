@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from config import RAW_LABELS_DIR, OUT_LABELS_DIR, TARGET_EXERCISES
 
-# TARGET_EXERCISES {'27': '푸시업', '35': '풀업'} → 역방향 {'푸시업': '27', ...}
+# TARGET_EXERCISES 
 TARGET_MAP = {name: eid for eid, name in TARGET_EXERCISES.items()}
 
 def check_json_content(json_bytes):
@@ -35,7 +35,7 @@ def check_json_content(json_bytes):
     return False, None, None
 
 def process_zip(zip_path):
-    print(f"📦 분석 중 (Label): {zip_path.name}")
+    print(f"분석 중 (Label): {zip_path.name}")
     count = 0
 
     # Training/Validation

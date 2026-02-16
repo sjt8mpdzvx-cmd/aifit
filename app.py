@@ -8,7 +8,6 @@ from pathlib import Path
 
 import streamlit as st
 import cv2
-import numpy as np
 import pandas as pd
 
 # 기존 preprocess 모듈 import 경로 설정
@@ -18,13 +17,14 @@ sys.path.insert(0, str(ROOT / "preprocess" / "scripts"))
 sys.path.insert(0, str(ROOT))
 
 from config import (
-    UPLOAD_VIDEO_DIR, OUT_FRAMES_DIR, OUT_FRAMES_MP_DIR,
+    UPLOAD_VIDEO_DIR, OUT_FRAMES_DIR,
     FRAME_EXTRACT_FPS, TARGET_RESOLUTION,
 )
 from video_preprocess import extract_frames
 from extract_yolo_frames import process_single_frame
-from utils.keypoints import load_pose_model, COCO_KEYPOINT_MAP
+from utils.keypoints import load_pose_model
 from utils.visualization import draw_skeleton_on_frame
+from utils.activity_segment import detect_active_frame_indices
 
 # 필요한 모듈들을 모두 가져옵니다. (없으면 ds_modules/__init__.py에 추가하거나 직접 파일에서 import)
 from ds_modules import (
@@ -106,18 +106,38 @@ if uploaded is not None:
             f for f in frames_dir.iterdir()
             if f.suffix.lower() in {".jpg", ".png", ".jpeg"}
         )
+        if not frame_files:
+            st.error("추출된 프레임이 없습니다. 영상 파일을 확인해주세요.")
+            st.stop()
+
+        analysis_targets = detect_active_frame_indices(frame_files, extract_fps)
+        analysis_target_count = len(analysis_targets)
+        st.caption(f"모션 선별 결과: {analysis_target_count}/{len(frame_files)} 프레임 분석")
 
         pose_model = get_pose_model()
         all_keypoints = []
         success_count = 0
 
         for i, fpath in enumerate(frame_files):
+            if i not in analysis_targets:
+                all_keypoints.append({
+                    "frame_idx": i,
+                    "img_key": fpath.name,
+                    "img_path": str(fpath),
+                    "pts": None,
+                    "skipped": True,
+                })
+                pct = int((i + 1) / len(frame_files) * 100)
+                progress_kp.progress(pct, text=f"키포인트 추출 중... {i+1}/{len(frame_files)}")
+                continue
+
             pts = process_single_frame(pose_model, fpath)
             all_keypoints.append({
                 "frame_idx": i,
                 "img_key": fpath.name,
                 "img_path": str(fpath),
                 "pts": pts,
+                "skipped": False,
             })
             if pts is not None:
                 success_count += 1
@@ -125,7 +145,13 @@ if uploaded is not None:
             pct = int((i + 1) / len(frame_files) * 100)
             progress_kp.progress(pct, text=f"키포인트 추출 중... {i+1}/{len(frame_files)}")
 
-        progress_kp.progress(100, text=f"키포인트 추출 완료: {success_count}/{len(frame_files)}")
+        progress_kp.progress(
+            100,
+            text=(
+                f"키포인트 추출 완료: {success_count}/{analysis_target_count} "
+                f"(선별 프레임 기준)"
+            ),
+        )
 
         # Step 3: 자세 분석
         st.subheader("Step 3: 자세 분석")
@@ -157,6 +183,12 @@ if uploaded is not None:
         error_frames = []
 
         for i, kp_data in enumerate(all_keypoints):
+            if kp_data.get("skipped", False):
+                status_text = "휴식/비활동 구간 스킵"
+                pct = int((i + 1) / len(all_keypoints) * 100)
+                progress_eval.progress(pct, text=f"[{status_text}] {i+1}/{len(all_keypoints)}")
+                continue
+
             pts = kp_data["pts"]
             # 가상 키포인트 생성 → 스무딩 → 정규화
             flat = compute_virtual_keypoints(pts)
@@ -164,12 +196,13 @@ if uploaded is not None:
             npts = normalize_pts(smoothed, img_w, img_h) if smoothed else None
 
             # 1. 카운터 상태 업데이트 (준비 완료 여부 판별)
-            counter.update(npts)
+            if npts is not None:
+                counter.update(npts)
 
             # 2. 상태에 따른 처리 (Active일 때만 평가)
             status_text = "준비 중..."
             
-            if counter.is_active:
+            if counter.is_active and npts is not None:
                 status_text = f"운동 중 (Count: {counter.count})"
                 
                 # 자세 평가 실행
@@ -197,9 +230,10 @@ if uploaded is not None:
             
             else:
                 # 준비 중: 카운트다운 표시 등
-                frames_left = max(0, counter.active_threshold - counter.ready_frames)
                 if counter.ready_frames > 0:
                     status_text = f"준비 자세 유지 중... ({counter.ready_frames}/{counter.active_threshold})"
+                elif npts is None:
+                    status_text = "키포인트 미검출"
                 else:
                     status_text = "대기 중 (준비 자세를 취해주세요)"
 
@@ -213,6 +247,7 @@ if uploaded is not None:
             "video_name": video_stem,
             "exercise_type": exercise_type,
             "total_frames": len(frame_files),
+            "analysis_target_frames": analysis_target_count,
             "success_count": success_count,
             "fps": extract_fps,
             "resolution": list(TARGET_RESOLUTION),
@@ -220,6 +255,7 @@ if uploaded is not None:
             "duration": round(duration, 1),
             "keypoints": all_keypoints,
             "exercise_count": counter.count,
+            "evaluated_frames": len(frame_scores),
             "frame_scores": frame_scores,
             "error_frames": error_frames,
         }
@@ -248,11 +284,12 @@ if uploaded is not None:
             """)
 
         # ── 메트릭 카드 ──
-        c1, c2, c3, c4 = st.columns(4)
+        c1, c2, c3, c4, c5 = st.columns(5)
         c1.metric("총 프레임", f"{res['total_frames']}개")
-        c2.metric("키포인트 성공", f"{res['success_count']}개")
-        c3.metric("추출 FPS", f"{res['fps']}fps")
-        c4.metric("해상도", f"{res['resolution'][0]}x{res['resolution'][1]}")
+        c2.metric("모션 선별", f"{res.get('analysis_target_frames', 0)}개")
+        c3.metric("키포인트 성공", f"{res['success_count']}개")
+        c4.metric("추출 FPS", f"{res['fps']}fps")
+        c5.metric("해상도", f"{res['resolution'][0]}x{res['resolution'][1]}")
 
         # ── 자세 분석 메트릭 (Step 3 결과) ──
         if frame_scores:
@@ -260,9 +297,10 @@ if uploaded is not None:
             m1, m2, m3 = st.columns(3)
             m1.metric(f"{res.get('exercise_type', '운동')} 횟수",
                       f"{res.get('exercise_count', 0)}회")
+            evaluated_frames = res.get("evaluated_frames", len(frame_scores))
             m2.metric("오류 프레임",
                       f"{len(error_frames)}개",
-                      delta=f"{len(error_frames)}/{res['total_frames']}",
+                      delta=f"{len(error_frames)}/{evaluated_frames}" if evaluated_frames else "0/0",
                       delta_color="inverse")
 
             scores = [fs["score"] for fs in frame_scores]
@@ -357,7 +395,10 @@ if uploaded is not None:
                     else:
                         st.warning("이미지를 로드할 수 없습니다.")
                 else:
-                    st.info("이 프레임에서 키포인트를 검출하지 못했습니다.")
+                    if selected.get("skipped", False):
+                        st.info("모션 선별에서 제외된 프레임입니다.")
+                    else:
+                        st.info("이 프레임에서 키포인트를 검출하지 못했습니다.")
 
             # 해당 프레임 자세 점수 표시
             if frame_scores:
@@ -371,7 +412,7 @@ if uploaded is not None:
                         for err in target_score["errors"]:
                             st.warning(err)
                 else:
-                    st.info("이 프레임은 분석 대상(Active) 구간이 아닙니다. (준비 중 혹은 종료)")
+                    st.info("이 프레임은 실평가 대상이 아닙니다. (비활동 스킵/준비 구간)")
 
             # 키포인트 테이블
             if pts is not None:
@@ -402,6 +443,8 @@ if uploaded is not None:
                 "resolution": res["resolution"],
                 "fps": res["fps"],
                 "total_frames": res["total_frames"],
+                "analysis_target_frames": res.get("analysis_target_frames", 0),
+                "evaluated_frames": res.get("evaluated_frames", len(frame_scores)),
                 "extracted_keypoints": res["success_count"],
                 "avg_posture_score": round(avg_score_val, 2) if frame_scores else None,
                 "error_frame_count": len(error_frames),

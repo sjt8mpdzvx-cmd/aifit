@@ -1,116 +1,115 @@
-"""
-운동 카운터 (상태 머신 및 준비 자세 감지 기반)
-
-각 운동별로 '준비 자세(Ready)'를 일정 시간 유지해야만 
-'운동 모드(Active)'로 진입하여 카운팅과 평가를 시작합니다.
-"""
 from ds_modules.angle_utils import cal_angle
 
 class ExerciseCounter:
-    """모든 카운터의 부모 클래스: 공통 상태 관리 로직"""
+    """엄격한 시퀀스 기반 카운터 부모 클래스"""
     def __init__(self):
         self.count = 0
-        self.state = 'idle'        # idle(대기) -> ready(준비) -> active(운동중)
-        self.ready_frames = 0      # 준비 자세 유지 프레임 수
-        self.is_active = False     # True일 때만 외부에서 평가 로직을 수행함
-        
-        self.active_threshold = 10 
-
-    def update(self, npts):
-        raise NotImplementedError
+        self.is_active = False
+        self.ready_frames = 0
+        self.active_threshold = 10
+        self.required_sequence = set()  # 필수 Phase
+        self.min_required = 2           # 최소 필요 개수
+        self.visited_phases = set()
 
     def reset(self):
         self.count = 0
-        self.state = 'idle'
-        self.ready_frames = 0
         self.is_active = False
+        self.ready_frames = 0
+        self.visited_phases = set()
 
 
 class PushUpCounter(ExerciseCounter):
-    """푸시업: 엎드려서 팔을 펴고 대기 시 시작"""
+    """푸시업 시퀀스 기반 카운터"""
     def __init__(self):
         super().__init__()
-        self.state = 'up' # 시작 상태 (팔 폄)
-
-    def update(self, npts):
-        if npts is None: return self.count
-
-        # 1. 각도 및 좌표 계산
-        arm_l = cal_angle(npts["Left Shoulder"], npts["Left Elbow"], npts["Left Wrist"])
-        arm_r = cal_angle(npts["Right Shoulder"], npts["Right Elbow"], npts["Right Wrist"])
-        avg_arm = (arm_l + arm_r) / 2
+        self.required_sequence = {'top', 'bottom'}  # ✅ bottom (typo 수정)
+        self.min_required = 2
         
-        wrist_y = (npts["Left Wrist"][1] + npts["Right Wrist"][1]) / 2
-        knee_y = (npts["Left Knee"][1] + npts["Right Knee"][1]) / 2
+    def update(self, npts, current_phase):
+        if npts is None: 
+            return self.count
 
-        # 2. [준비 감지] Active 상태가 아닐 때
+        # 1. 준비 감지 (Active 전환)
         if not self.is_active:
-            # 조건: 손목이 무릎보다 아래(Y값이 큼) & 팔이 160도 이상 펴짐
-            if wrist_y > knee_y and avg_arm > 160:
-                self.ready_frames += 1
-            else:
-                self.ready_frames = 0
-            
-            # 임계값 넘으면 Active 전환
-            if self.ready_frames > self.active_threshold:
-                self.is_active = True
-                self.state = 'up'
-                print(">>> 푸쉬업 시작 (Active Mode)")
+            try:
+                arm_l = cal_angle(npts["Left Shoulder"], npts["Left Elbow"], npts["Left Wrist"])
+                arm_r = cal_angle(npts["Right Shoulder"], npts["Right Elbow"], npts["Right Wrist"])
+                avg_arm = (arm_l + arm_r) / 2
+                wrist_y = (npts["Left Wrist"][1] + npts["Right Wrist"][1]) / 2
+                knee_y = (npts["Left Knee"][1] + npts["Right Knee"][1]) / 2
+
+                if wrist_y > knee_y and avg_arm > 160:
+                    self.ready_frames += 1
+                else:
+                    self.ready_frames = 0
+                
+                if self.ready_frames > self.active_threshold:
+                    self.is_active = True
+                    print(">>> 푸시업 시작")
+            except (KeyError, TypeError, ValueError):
+                pass
             
             return self.count
 
-        # 3. [운동 중] 카운팅 로직
-        # 상태: up(폄) -> down(굽힘) -> up(폄) = 1회
-        if self.state == 'up':
-            if avg_arm < 100: # 충분히 내려감
-                self.state = 'down'
-        
-        elif self.state == 'down':
-            if avg_arm > 160: # 충분히 올라옴
+        # 2. Phase 기록
+        if current_phase in self.required_sequence:
+            self.visited_phases.add(current_phase)
+
+        # 3. 카운팅 (top에서 체크)
+        if current_phase == 'top':
+            matched = len(self.visited_phases & self.required_sequence)
+            
+            # ✅ min_required 활용
+            if matched >= self.min_required:
                 self.count += 1
-                self.state = 'up'
+                print(f"★ 푸시업 {self.count}회 성공 ({matched}/2 phases)")
+                self.visited_phases = set()
         
         return self.count
 
 
 class PullUpCounter(ExerciseCounter):
-    """풀업: 철봉에 매달려(손이 어깨 위) 대기 시 시작"""
+    """풀업 시퀀스 기반 카운터"""
     def __init__(self):
         super().__init__()
-        self.state = 'down' # 시작 상태 (매달림)
+        self.required_sequence = {'top', 'bottom'}  # ✅ bottom (typo 수정)
+        self.min_required = 2
 
-    def update(self, npts):
-        if npts is None: return self.count
-
-        wrist_y = (npts["Left Wrist"][1] + npts["Right Wrist"][1]) / 2
-        shoulder_y = (npts["Left Shoulder"][1] + npts["Right Shoulder"][1]) / 2
-        nose_y = npts["Nose"][1]
-
-        # 1. [준비 감지]
-        if not self.is_active:
-            # 조건: 손목이 어깨보다 높이 있음 (Y좌표가 더 작음)
-            if wrist_y < shoulder_y:
-                self.ready_frames += 1
-            else:
-                self.ready_frames = 0
-            
-            if self.ready_frames > self.active_threshold:
-                self.is_active = True
-                self.state = 'down'
-                print(">>> 풀업 시작 (Active Mode)")
+    def update(self, npts, current_phase):
+        if npts is None: 
             return self.count
 
-        # 2. [운동 중]
-        # 상태: down(매달림) -> up(올라감) -> down(내려옴) = 1회
-        if self.state == 'down':
-            # 올라감: 코가 손목 높이 근처
-            if nose_y < wrist_y + 0.05: 
-                self.state = 'up'
-        
-        elif self.state == 'up':
-            # 내려옴: 코가 손목에서 멀어짐
-            if nose_y > wrist_y + 0.2:
-                self.count += 1
-                self.state = 'down'
+        # 1. 준비 감지
+        if not self.is_active:
+            try:
+                wrist_y = (npts["Left Wrist"][1] + npts["Right Wrist"][1]) / 2
+                shoulder_y = (npts["Left Shoulder"][1] + npts["Right Shoulder"][1]) / 2
+                
+                if wrist_y < shoulder_y:  # 손이 어깨보다 위
+                    self.ready_frames += 1
+                else:
+                    self.ready_frames = 0
+                
+                if self.ready_frames > self.active_threshold:
+                    self.is_active = True
+                    print(">>> 풀업 시작")
+            except (KeyError, TypeError, ValueError):
+                pass
+            
+            return self.count
 
+        # 2. Phase 기록
+        if current_phase in self.required_sequence:
+            self.visited_phases.add(current_phase)
+
+        # 3. 카운팅 (bottom에서 체크)
+        if current_phase == 'bottom':
+            matched = len(self.visited_phases & self.required_sequence)
+            
+            # ✅ min_required 활용
+            if matched >= self.min_required:
+                self.count += 1
+                print(f"★ 풀업 {self.count}회 성공 ({matched}/2 phases)")
+                self.visited_phases = set()
+        
         return self.count

@@ -114,10 +114,7 @@ if start_analysis and can_proceed:
         "💡 호흡을 멈추지 마세요. 수축할 때 뱉고 이완할 때 마시는 것이 기본입니다."
     ]
     workout_memes = [
-        "🤣 근육: '주인님... 이제 그만...'\n나: '한 세트 더!'",
-        "🤣 오늘도 '오운완' 하셨나요? AI는 당신의 노력을 다 알고 있습니다.",
-        "🤣 헬스장 기부 천사가 되지 마세요. AI 코치가 지켜보고 있습니다!",
-        "🤣 근성장은 눈물을 먹고 자랍니다. (사실 단백질임)"
+        "밈이나 명언"
     ]
     
     selected_tip = random.choice(workout_tips)
@@ -157,7 +154,7 @@ if start_analysis and can_proceed:
             st.markdown(f"""
                 <div style="position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(14, 17, 23, 0.95); z-index: 9999; display: flex; flex-direction: column; justify-content: center; align-items: center; color: #f5f1da; padding: 20px;">
                     <div style="background: rgba(255,255,255,0.05); border: 1px solid #e7e3c4; border-radius: 30px; padding: 40px; text-align: center; max-width: 600px; box-shadow: 0 20px 50px rgba(0,0,0,0.5);">
-                        <h2 style="color: #e7e3c4; margin-bottom: 20px;">🏋️ AI 정밀 분석 중...</h2>
+                        <h2 style="color: #e7e3c4; margin-bottom: 20px;">🏋️ 분석 중...</h2>
                         <p style="font-size: 1.2rem; margin-bottom: 30px; font-style: italic;">"{selected_meme}"</p>
                         <div style="background: rgba(231, 227, 196, 0.1); padding: 20px; border-radius: 15px; margin-bottom: 30px;">
                             <p style="margin: 0; font-size: 1rem; color: #f5f1da;">{selected_tip}</p>
@@ -181,7 +178,7 @@ if start_analysis and can_proceed:
             st.markdown(f"""
                 <div style="position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(14, 17, 23, 0.95); z-index: 9999; display: flex; flex-direction: column; justify-content: center; align-items: center; color: #f5f1da; padding: 20px;">
                     <div style="background: rgba(255,255,255,0.05); border: 1px solid #e7e3c4; border-radius: 30px; padding: 40px; text-align: center; max-width: 600px;">
-                        <h2 style="color: #e7e3c4; margin-bottom: 20px;">🎯 관절 추적 중...</h2>
+                        <h2 style="color: #e7e3c4; margin-bottom: 20px;">🏋️ 분석 중...</h2>
                         <p style="font-size: 1.2rem; margin-bottom: 30px; font-style: italic;">"{selected_meme}"</p>
                         <div style="background: rgba(231, 227, 196, 0.1); padding: 20px; border-radius: 15px; margin-bottom: 30px;">
                             <p style="margin: 0; font-size: 1rem; color: #f5f1da;">{selected_tip}</p>
@@ -206,7 +203,7 @@ if start_analysis and can_proceed:
             st.markdown(f"""
                 <div style="position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(14, 17, 23, 0.95); z-index: 9999; display: flex; flex-direction: column; justify-content: center; align-items: center; color: #f5f1da; padding: 20px;">
                     <div style="background: rgba(255,255,255,0.05); border: 1px solid #e7e3c4; border-radius: 30px; padding: 40px; text-align: center; max-width: 600px;">
-                        <h2 style="color: #e7e3c4; margin-bottom: 20px;">📊 자세 평가 중...</h2>
+                        <h2 style="color: #e7e3c4; margin-bottom: 20px;">🏋️ 분석 중...</h2>
                         <p style="font-size: 1.2rem; margin-bottom: 30px; font-style: italic;">"{selected_meme}"</p>
                         <div style="background: rgba(231, 227, 196, 0.1); padding: 20px; border-radius: 15px; margin-bottom: 30px;">
                             <p style="margin: 0; font-size: 1rem; color: #f5f1da;">{selected_tip}</p>

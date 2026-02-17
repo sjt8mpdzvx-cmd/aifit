@@ -3,3 +3,4 @@ opencv-python
 ultralytics>=8.3.0
 numpy
 pandas
+reportlab

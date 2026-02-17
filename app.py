@@ -25,6 +25,7 @@ from extract_yolo_frames import process_single_frame
 from utils.keypoints import load_pose_model
 from utils.visualization import draw_skeleton_on_frame
 from utils.activity_segment import detect_active_frame_indices
+from utils.report_pdf import build_analysis_report_pdf
 
 # 필요한 모듈들을 모두 가져옵니다. (없으면 ds_modules/__init__.py에 추가하거나 직접 파일에서 import)
 from ds_modules import (
@@ -428,7 +429,7 @@ if uploaded is not None:
                     df = pd.DataFrame(rows)
                     st.dataframe(df, use_container_width=True, hide_index=True)
 
-            # JSON 다운로드
+            # 리포트 다운로드
             st.divider()
             
             # 안전한 평균 점수 계산
@@ -458,9 +459,22 @@ if uploaded is not None:
                     if kp["pts"] is not None
                 ],
             }
+            try:
+                pdf_bytes = build_analysis_report_pdf(export_data, frame_scores, error_frames)
+                st.download_button(
+                    label="분석 결과 PDF 다운로드",
+                    data=pdf_bytes,
+                    file_name=f"{res['video_name']}_report.pdf",
+                    mime="application/pdf",
+                )
+            except ImportError:
+                st.warning("PDF 리포트 생성을 위해 reportlab 설치가 필요합니다.")
+            except Exception as e:
+                st.warning(f"PDF 리포트 생성 실패: {e}")
+
             json_str = json.dumps(export_data, indent=2, ensure_ascii=False)
             st.download_button(
-                label="분석 결과 JSON 다운로드",
+                label="원시 데이터 JSON 다운로드",
                 data=json_str,
                 file_name=f"{res['video_name']}_analysis.json",
                 mime="application/json",

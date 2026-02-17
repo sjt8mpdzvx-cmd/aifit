@@ -225,12 +225,6 @@ if uploaded is not None:
                 progress_eval.progress(pct, text=f"[{status_text}] {i+1}/{len(all_keypoints)}")
                 continue
 
-            if kp_data.get("skipped", False):
-                status_text = "휴식/비활동 구간 스킵"
-                pct = int((i + 1) / len(all_keypoints) * 100)
-                progress_eval.progress(pct, text=f"[{status_text}] {i+1}/{len(all_keypoints)}")
-                continue
-
             pts = kp_data["pts"]
             # 가상 키포인트 생성 → 스무딩 → 정규화
             flat = compute_virtual_keypoints(pts)
@@ -240,13 +234,10 @@ if uploaded is not None:
             # 1. 카운터 상태 업데이트 (준비 완료 여부 판별)
             if npts is not None:
                 counter.update(npts)
-            if npts is not None:
-                counter.update(npts)
 
             # 2. 상태에 따른 처리 (Active일 때만 평가)
             status_text = "준비 중..."
             
-            if counter.is_active and npts is not None:
             if counter.is_active and npts is not None:
                 status_text = f"운동 중 (Count: {counter.count})"
                 
@@ -296,7 +287,6 @@ if uploaded is not None:
             "filter_method": filter_method_label,
             "total_frames": len(frame_files),
             "analysis_target_frames": analysis_target_count,
-            "analysis_target_frames": analysis_target_count,
             "success_count": success_count,
             "fps": extract_fps,
             "resolution": list(TARGET_RESOLUTION),
@@ -304,7 +294,6 @@ if uploaded is not None:
             "duration": round(duration, 1),
             "keypoints": all_keypoints,
             "exercise_count": counter.count,
-            "evaluated_frames": len(frame_scores),
             "evaluated_frames": len(frame_scores),
             "frame_scores": frame_scores,
             "error_frames": error_frames,
@@ -335,7 +324,6 @@ if uploaded is not None:
 
         # ── 메트릭 카드 ──
         c1, c2, c3, c4, c5 = st.columns(5)
-        c1, c2, c3, c4, c5 = st.columns(5)
         c1.metric("총 프레임", f"{res['total_frames']}개")
         c2.metric("모션 선별", f"{res.get('analysis_target_frames', 0)}개")
         c3.metric("키포인트 성공", f"{res['success_count']}개")
@@ -350,10 +338,8 @@ if uploaded is not None:
             m1.metric(f"{res.get('exercise_type', '운동')} 횟수",
                       f"{res.get('exercise_count', 0)}회")
             evaluated_frames = res.get("evaluated_frames", len(frame_scores))
-            evaluated_frames = res.get("evaluated_frames", len(frame_scores))
             m2.metric("오류 프레임",
                       f"{len(error_frames)}개",
-                      delta=f"{len(error_frames)}/{evaluated_frames}" if evaluated_frames else "0/0",
                       delta=f"{len(error_frames)}/{evaluated_frames}" if evaluated_frames else "0/0",
                       delta_color="inverse")
 
@@ -453,11 +439,6 @@ if uploaded is not None:
                         st.info("모션 선별에서 제외된 프레임입니다.")
                     else:
                         st.info("이 프레임에서 키포인트를 검출하지 못했습니다.")
-                else:
-                    if selected.get("skipped", False):
-                        st.info("모션 선별에서 제외된 프레임입니다.")
-                    else:
-                        st.info("이 프레임에서 키포인트를 검출하지 못했습니다.")
 
             # 해당 프레임 자세 점수 표시
             if frame_scores:
@@ -471,7 +452,6 @@ if uploaded is not None:
                         for err in target_score["errors"]:
                             st.warning(err)
                 else:
-                    st.info("이 프레임은 실평가 대상이 아닙니다. (비활동 스킵/준비 구간)")
                     st.info("이 프레임은 실평가 대상이 아닙니다. (비활동 스킵/준비 구간)")
 
             # 키포인트 테이블
@@ -541,4 +521,3 @@ if uploaded is not None:
                 file_name=f"{res['video_name']}_analysis.json",
                 mime="application/json",
             )
-

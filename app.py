@@ -46,6 +46,7 @@ with st.sidebar:
         "푸시업", "풀업"])
     extract_fps = st.slider("프레임 추출 FPS", min_value=1, max_value=3,
                             value=FRAME_EXTRACT_FPS)
+    use_ml_filter = st.checkbox("ML 프레임 필터 사용(실험)", value=True)
     st.caption(f"해상도: {TARGET_RESOLUTION[0]}x{TARGET_RESOLUTION[1]} (FHD)")
     st.caption("모델: YOLO26n-pose (COCO 17 키포인트)")
 
@@ -111,9 +112,21 @@ if uploaded is not None:
             st.error("추출된 프레임이 없습니다. 영상 파일을 확인해주세요.")
             st.stop()
 
-        analysis_targets = detect_active_frame_indices(frame_files, extract_fps)
+        analysis_targets, filter_info = detect_active_frame_indices(
+            frame_files,
+            extract_fps,
+            use_ml=use_ml_filter,
+            return_details=True,
+        )
         analysis_target_count = len(analysis_targets)
-        st.caption(f"모션 선별 결과: {analysis_target_count}/{len(frame_files)} 프레임 분석")
+        filter_method_label = "ML" if filter_info.get("method") == "ml" else "Rule"
+        filter_reason = filter_info.get("reason", "")
+        st.caption(
+            f"프레임 선별({filter_method_label}): "
+            f"{analysis_target_count}/{len(frame_files)} 프레임 분석"
+        )
+        if filter_reason:
+            st.caption(f"폴백 사유: {filter_reason}")
 
         pose_model = get_pose_model()
         all_keypoints = []
@@ -247,6 +260,7 @@ if uploaded is not None:
         st.session_state["results"] = {
             "video_name": video_stem,
             "exercise_type": exercise_type,
+            "filter_method": filter_method_label,
             "total_frames": len(frame_files),
             "analysis_target_frames": analysis_target_count,
             "success_count": success_count,
@@ -291,6 +305,7 @@ if uploaded is not None:
         c3.metric("키포인트 성공", f"{res['success_count']}개")
         c4.metric("추출 FPS", f"{res['fps']}fps")
         c5.metric("해상도", f"{res['resolution'][0]}x{res['resolution'][1]}")
+        st.caption(f"선별 방식: {res.get('filter_method', 'Rule')}")
 
         # ── 자세 분석 메트릭 (Step 3 결과) ──
         if frame_scores:
@@ -440,6 +455,7 @@ if uploaded is not None:
             export_data = {
                 "video": res["video_name"],
                 "exercise_type": res.get("exercise_type", ""),
+                "filter_method": res.get("filter_method", "Rule"),
                 "exercise_count": res.get("exercise_count", 0),
                 "resolution": res["resolution"],
                 "fps": res["fps"],

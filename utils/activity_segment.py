@@ -1,6 +1,6 @@
 """
-활동 구간(운동 프레임) 선별 유틸.
-기본은 ML 추론, 실패 시 규칙 기반으로 폴백한다.
+Motion-segment frame filtering.
+Uses ML inference when available, falls back to rule-based filtering.
 """
 from pathlib import Path
 
@@ -12,7 +12,7 @@ DEFAULT_MODEL_PATH = Path(__file__).resolve().parents[1] / "data" / "models" / "
 
 
 def _safe_imread(path, flags):
-    # Windows 한글 경로에서 cv2.imread 실패를 피하기 위해 imdecode를 우선 사용한다.
+    # Handle non-ASCII paths on Windows more robustly.
     try:
         data = np.fromfile(str(path), dtype=np.uint8)
         if data.size > 0:
@@ -52,13 +52,7 @@ def _fill_short_gaps(flags, max_gap):
     return filled
 
 
-def _flags_to_selected_indices(flags, extract_fps, padding_seconds, min_segment_seconds):
-    if not flags:
-        return set()
-
-    min_seg = max(1, int(round(extract_fps * min_segment_seconds)))
-    pad = max(1, int(round(extract_fps * padding_seconds)))
-
+def _active_segments_from_flags(flags):
     segments = []
     in_seg = False
     seg_start = 0
@@ -71,21 +65,48 @@ def _flags_to_selected_indices(flags, extract_fps, padding_seconds, min_segment_
             in_seg = False
     if in_seg:
         segments.append((seg_start, len(flags) - 1))
+    return segments
+
+
+def _merge_nearby_segments(segments, max_gap):
+    if not segments:
+        return []
+
+    merged = [segments[0]]
+    for start, end in segments[1:]:
+        prev_start, prev_end = merged[-1]
+        if (start - prev_end - 1) <= max_gap:
+            merged[-1] = (prev_start, end)
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _flags_to_selected_indices(
+    flags,
+    extract_fps,
+    padding_seconds,
+    min_segment_seconds,
+    merge_gap_seconds=0.0,
+):
+    if not flags:
+        return set()
+
+    min_seg = max(1, int(round(extract_fps * min_segment_seconds)))
+    pad = max(0, int(round(extract_fps * padding_seconds)))
+    merge_gap = max(0, int(round(extract_fps * merge_gap_seconds)))
+
+    segments = _active_segments_from_flags(flags)
+    segments = [(start, end) for start, end in segments if (end - start + 1) >= min_seg]
+    if merge_gap > 0:
+        segments = _merge_nearby_segments(segments, max_gap=merge_gap)
 
     selected = set()
     n = len(flags)
     for start, end in segments:
-        if (end - start + 1) < min_seg:
-            continue
         left = max(0, start - pad)
         right = min(n - 1, end + pad)
         selected.update(range(left, right + 1))
-
-    if selected:
-        # 중간 구간을 끊지 않기 위해 앞/뒤 비활동만 제거한다.
-        first_idx = min(selected)
-        last_idx = max(selected)
-        selected = set(range(first_idx, last_idx + 1))
 
     return selected
 
@@ -137,9 +158,7 @@ def _extract_base_features(frame_files):
 
 
 def build_feature_matrix(frame_files, temporal_window=5):
-    """
-    ML 학습/추론 공용 피처 행렬 생성.
-    """
+    """Build shared feature matrix for training/inference."""
     base = _extract_base_features(frame_files)
     if base.shape[0] == 0:
         return base
@@ -150,7 +169,7 @@ def build_feature_matrix(frame_files, temporal_window=5):
     delta = np.zeros((n, m), dtype=np.float32)
     for idx in range(n):
         start = max(0, idx - temporal_window + 1)
-        window = base[start:idx + 1]
+        window = base[start : idx + 1]
         roll_mean[idx] = np.mean(window, axis=0)
         roll_std[idx] = np.std(window, axis=0)
         if idx > 0:
@@ -191,9 +210,33 @@ def _rule_based_indices(
         padding_seconds=padding_seconds,
         min_segment_seconds=min_segment_seconds,
     )
-    if len(selected) < int(len(frame_files) * min_keep_ratio):
+    min_keep = max(1, int(np.ceil(len(frame_files) * min_keep_ratio)))
+    if len(selected) < min_keep:
         return set(range(len(frame_files)))
     return selected
+
+
+def _motion_activity_flags(
+    feats,
+    extract_fps,
+    base_motion_threshold=0.01,
+    percentile=65,
+    quantile_scale=0.50,
+    gap_fill_seconds=0.5,
+):
+    if feats.shape[0] == 0:
+        return [], 0.0, np.asarray([], dtype=np.float32)
+
+    motion_scores = feats[:, 0]
+    valid_scores = motion_scores[1:]
+    if valid_scores.size == 0:
+        return [True] * len(motion_scores), 0.0, motion_scores
+
+    dyn_threshold = float(np.percentile(valid_scores, percentile)) * quantile_scale
+    threshold = max(base_motion_threshold, dyn_threshold)
+    moving = [score >= threshold for score in motion_scores]
+    moving = _fill_short_gaps(moving, max_gap=max(1, int(round(extract_fps * gap_fill_seconds))))
+    return moving, threshold, motion_scores
 
 
 def _smooth_probs(probs, window=5):
@@ -201,6 +244,15 @@ def _smooth_probs(probs, window=5):
         return probs
     kernel = np.ones(window, dtype=np.float32) / float(window)
     return np.convolve(probs, kernel, mode="same")
+
+
+def _safe_predict_proba(estimator, feats):
+    if hasattr(estimator, "predict_proba"):
+        return estimator.predict_proba(feats)[:, 1]
+    if hasattr(estimator, "decision_function"):
+        logits = estimator.decision_function(feats)
+        return 1.0 / (1.0 + np.exp(-logits))
+    return estimator.predict(feats).astype(float)
 
 
 def _ml_based_indices(
@@ -212,16 +264,16 @@ def _ml_based_indices(
     try:
         import joblib
     except ImportError:
-        return None, "joblib 미설치"
+        return None, "joblib not installed"
 
     model_file = Path(model_path)
     if not model_file.exists():
-        return None, f"모델 파일 없음: {model_file}"
+        return None, f"model file missing: {model_file}"
 
     try:
         model_pkg = joblib.load(model_file)
     except Exception as e:
-        return None, f"모델 로드 실패: {e}"
+        return None, f"failed to load model: {e}"
 
     estimator = model_pkg.get("model", model_pkg) if isinstance(model_pkg, dict) else model_pkg
     on_threshold = float(model_pkg.get("on_threshold", 0.56)) if isinstance(model_pkg, dict) else 0.56
@@ -229,43 +281,83 @@ def _ml_based_indices(
     smooth_window = int(model_pkg.get("smooth_window", 5)) if isinstance(model_pkg, dict) else 5
     padding_seconds = float(model_pkg.get("padding_seconds", 1.5)) if isinstance(model_pkg, dict) else 1.5
     min_segment_seconds = float(model_pkg.get("min_segment_seconds", 1.0)) if isinstance(model_pkg, dict) else 1.0
+    max_padding_seconds = float(model_pkg.get("max_padding_seconds", 0.8)) if isinstance(model_pkg, dict) else 0.8
+    ml_gap_fill_seconds = float(model_pkg.get("ml_gap_fill_seconds", 0.5)) if isinstance(model_pkg, dict) else 0.5
+    merge_gap_seconds = float(model_pkg.get("merge_gap_seconds", 0.25)) if isinstance(model_pkg, dict) else 0.25
+    rescue_prob_threshold = (
+        float(model_pkg.get("rescue_prob_threshold", max(0.20, off_threshold - 0.03)))
+        if isinstance(model_pkg, dict)
+        else max(0.20, off_threshold - 0.03)
+    )
+    motion_percentile = float(model_pkg.get("motion_percentile", 65)) if isinstance(model_pkg, dict) else 65
+    motion_quantile_scale = float(model_pkg.get("motion_quantile_scale", 0.50)) if isinstance(model_pkg, dict) else 0.50
 
     feats = build_feature_matrix(frame_files)
     if feats.shape[0] == 0:
         return set(), ""
 
     try:
-        if hasattr(estimator, "predict_proba"):
-            probs = estimator.predict_proba(feats)[:, 1]
-        elif hasattr(estimator, "decision_function"):
-            logits = estimator.decision_function(feats)
-            probs = 1.0 / (1.0 + np.exp(-logits))
-        else:
-            probs = estimator.predict(feats).astype(float)
+        probs = _safe_predict_proba(estimator, feats)
     except Exception as e:
-        return None, f"모델 추론 실패: {e}"
+        return None, f"failed to run model: {e}"
 
     probs = _smooth_probs(np.asarray(probs, dtype=np.float32), window=max(1, smooth_window))
 
-    flags = []
+    ml_flags = []
     active = False
     for p in probs:
         if not active and p >= on_threshold:
             active = True
         elif active and p <= off_threshold:
             active = False
-        flags.append(active)
+        ml_flags.append(active)
 
-    flags = _fill_short_gaps(flags, max_gap=max(1, int(round(extract_fps * 0.8))))
-    selected = _flags_to_selected_indices(
+    motion_flags, _, _ = _motion_activity_flags(
+        feats[:, :6],
+        extract_fps=extract_fps,
+        percentile=motion_percentile,
+        quantile_scale=motion_quantile_scale,
+        gap_fill_seconds=0.5,
+    )
+    flags = []
+    for is_ml, is_motion, p in zip(ml_flags, motion_flags, probs):
+        rescue = bool(is_motion and (p >= rescue_prob_threshold))
+        flags.append(bool(is_ml or rescue))
+
+    flags = _fill_short_gaps(flags, max_gap=max(1, int(round(extract_fps * ml_gap_fill_seconds))))
+    core_selected = _flags_to_selected_indices(
         flags,
         extract_fps=extract_fps,
-        padding_seconds=padding_seconds,
+        padding_seconds=0.0,
         min_segment_seconds=min_segment_seconds,
+        merge_gap_seconds=merge_gap_seconds,
     )
+    padded_selected = _flags_to_selected_indices(
+        flags,
+        extract_fps=extract_fps,
+        padding_seconds=min(padding_seconds, max_padding_seconds),
+        min_segment_seconds=min_segment_seconds,
+        merge_gap_seconds=merge_gap_seconds,
+    )
+    selected = set()
+    for idx in padded_selected:
+        if idx in core_selected:
+            selected.add(idx)
+            continue
+        # Trim low-confidence/low-motion padding tails that often map to rest frames.
+        if motion_flags[idx] or probs[idx] >= off_threshold:
+            selected.add(idx)
 
-    if len(selected) < int(len(frame_files) * min_keep_ratio):
-        return None, "선택 프레임 비율 과소"
+    min_keep = max(1, int(np.ceil(len(frame_files) * min_keep_ratio)))
+    if len(selected) < min_keep:
+        return None, "selected frame ratio too small"
+
+    coverage = len(selected) / float(len(frame_files))
+    if coverage >= 0.90:
+        p10, p90 = np.percentile(probs, [10, 90])
+        contrast = float(p90 - p10)
+        if contrast < 0.15:
+            return None, f"ML low-contrast over-selection (coverage={coverage:.0%}, contrast={contrast:.3f})"
 
     return selected, ""
 
@@ -278,13 +370,11 @@ def detect_active_frame_indices(
     min_keep_ratio=0.08,
     return_details=False,
 ):
-    """
-    분석 대상 프레임 인덱스를 반환한다.
-    """
+    """Return indices selected for downstream posture analysis."""
     if not frame_files:
         result = set()
         if return_details:
-            return result, {"method": "rule", "reason": "입력 프레임 없음"}
+            return result, {"method": "rule", "reason": "no input frames"}
         return result
 
     details = {"method": "rule", "reason": ""}

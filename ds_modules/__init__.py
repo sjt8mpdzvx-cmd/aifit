@@ -33,6 +33,7 @@ from ds_modules.phase_detector import (
     create_phase_detector,
     extract_phase_metric,
 )
+from ds_modules.dtw_scorer import DTWScorer, extract_feature_vector
 
 __all__ = [
     'cal_angle',
@@ -47,4 +48,6 @@ __all__ = [
     'PullUpEvaluator',
     'create_phase_detector',
     'extract_phase_metric',
+    'DTWScorer',
+    'extract_feature_vector',
 ]

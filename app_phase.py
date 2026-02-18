@@ -29,11 +29,12 @@ from utils.visualization import draw_skeleton_on_frame
 # DS 모듈 import
 from ds_modules import (
     compute_virtual_keypoints, normalize_pts,
-    KeypointSmoother, 
+    KeypointSmoother,
     PushUpCounter, PullUpCounter,
 )
 from ds_modules.phase_detector import create_phase_detector, extract_phase_metric
 from ds_modules.posture_evaluator_phase import PushUpEvaluator, PullUpEvaluator
+from ds_modules.dtw_scorer import DTWScorer, extract_feature_vector
 
 # ── 페이지 설정 ──────────────────────────────────────────────
 st.set_page_config(page_title="운동 영상 분석 (Phase 감지)", layout="wide")
@@ -48,6 +49,49 @@ with st.sidebar:
     st.caption(f"해상도: {TARGET_RESOLUTION[0]}x{TARGET_RESOLUTION[1]} (FHD)")
     st.caption("모델: YOLO26n-pose (COCO 17 키포인트)")
     st.caption("✨ Phase별 자세 평가 활성화")
+
+    # ── DTW 레퍼런스 관리 ──
+    st.divider()
+    st.subheader("DTW 레퍼런스")
+    ref_name = "reference_pushup.json" if exercise_type == "푸시업" else "reference_pullup.json"
+    ref_path = ROOT / "ds_modules" / ref_name
+
+    if ref_path.exists():
+        st.success(f"등록됨: {ref_name}")
+        if st.button("레퍼런스 삭제", type="secondary"):
+            ref_path.unlink()
+            st.rerun()
+    else:
+        st.warning("레퍼런스 미등록 (자세 점수만 사용)")
+
+    ref_video = st.file_uploader(
+        "모범 영상 업로드",
+        type=["mp4", "avi", "mov", "mkv", "webm"],
+        key="ref_uploader",
+    )
+    if ref_video is not None:
+        if st.button("레퍼런스 생성", type="primary"):
+            with st.spinner("레퍼런스 생성 중..."):
+                # 임시 저장
+                tmp_video_dir = ROOT / "preprocess" / "data" / "uploads"
+                tmp_video_dir.mkdir(parents=True, exist_ok=True)
+                tmp_video_path = tmp_video_dir / f"ref_{ref_video.name}"
+                with open(tmp_video_path, "wb") as f:
+                    f.write(ref_video.getbuffer())
+
+                from scripts.generate_reference import generate_reference
+                success = generate_reference(
+                    str(tmp_video_path), exercise_type,
+                    str(ref_path), extract_fps,
+                )
+                # 임시 파일 정리
+                tmp_video_path.unlink(missing_ok=True)
+
+                if success:
+                    st.success("레퍼런스 생성 완료!")
+                    st.rerun()
+                else:
+                    st.error("레퍼런스 생성 실패. 영상을 확인해주세요.")
 
 # ── YOLO 모델 캐싱 로드 ──────────────────────────────────────
 @st.cache_resource
@@ -158,6 +202,12 @@ if uploaded is not None:
             counter = PushUpCounter()
             evaluator = PushUpEvaluator()
 
+        # DTW Scorer 초기화 (레퍼런스 파일 존재 시에만 활성화)
+        dtw_scorer = DTWScorer(str(ref_path), exercise_type)
+        dtw_active = dtw_scorer.active
+        if dtw_active:
+            st.info(f"DTW 유사도 분석 활성화 (레퍼런스: {ref_name})")
+
         frame_scores = []
         error_frames = []
 
@@ -188,6 +238,11 @@ if uploaded is not None:
                 # Phase별 자세 평가
                 result = evaluator.evaluate(npts, phase=current_phase)
 
+                # DTW 피처 축적
+                if dtw_active:
+                    feat_vec = extract_feature_vector(npts, exercise_type)
+                    dtw_scorer.accumulate(feat_vec, current_phase)
+
                 # 점수 기록
                 frame_scores.append({
                     "frame_idx": i,
@@ -195,6 +250,7 @@ if uploaded is not None:
                     "score": result["score"],
                     "errors": result["errors"],
                     "details": result["details"],
+                    "weights_used": result.get("weights_used", {}),
                 })
 
                 # 오류가 있는 프레임 별도 기록
@@ -223,6 +279,9 @@ if uploaded is not None:
 
         progress_eval.progress(100, text="자세 분석 완료!")
 
+        # DTW 결과 산출
+        dtw_result = dtw_scorer.finalize() if dtw_active else None
+
         # 결과를 session_state에 저장
         st.session_state["results"] = {
             "video_name": video_stem,
@@ -237,6 +296,8 @@ if uploaded is not None:
             "exercise_count": counter.count,
             "frame_scores": frame_scores,
             "error_frames": error_frames,
+            "dtw_result": dtw_result,
+            "dtw_active": dtw_active,
         }
 
         st.success("분석 완료!")
@@ -270,19 +331,49 @@ if uploaded is not None:
         c4.metric("해상도", f"{res['resolution'][0]}x{res['resolution'][1]}")
 
         # ── 자세 분석 메트릭 ──
+        dtw_result = res.get("dtw_result")
+        dtw_active = res.get("dtw_active", False)
+
         if frame_scores:
             st.divider()
-            m1, m2, m3 = st.columns(3)
-            m1.metric(f"{res.get('exercise_type', '운동')} 횟수",
-                      f"{res.get('exercise_count', 0)}회")
-            m2.metric("오류 프레임",
-                      f"{len(error_frames)}개",
-                      delta=f"{len(error_frames)}/{len(frame_scores)}",
-                      delta_color="inverse")
-
             scores = [fs["score"] for fs in frame_scores]
             avg_score = sum(scores) / len(scores) if scores else 0
-            m3.metric("평균 자세 점수", f"{avg_score:.0%}")
+
+            if dtw_active and dtw_result and dtw_result.get("overall_dtw_score") is not None:
+                dtw_score = dtw_result["overall_dtw_score"]
+                combined_score = avg_score * 0.7 + dtw_score * 0.3
+
+                m1, m2, m3, m4, m5 = st.columns(5)
+                m1.metric(f"{res.get('exercise_type', '운동')} 횟수",
+                          f"{res.get('exercise_count', 0)}회")
+                m2.metric("평균 자세 점수", f"{avg_score:.0%}")
+                m3.metric("DTW 유사도", f"{dtw_score:.0%}")
+                m4.metric("종합 점수 (70/30)", f"{combined_score:.0%}")
+                m5.metric("오류 프레임",
+                          f"{len(error_frames)}개",
+                          delta=f"{len(error_frames)}/{len(frame_scores)}",
+                          delta_color="inverse")
+
+                # 페이즈별 DTW 점수
+                phase_dtw = dtw_result.get("phase_dtw_scores", {})
+                phase_counts = dtw_result.get("phase_segment_counts", {})
+                if phase_dtw:
+                    st.markdown("**페이즈별 DTW 유사도**")
+                    dtw_cols = st.columns(len(phase_dtw))
+                    for col, (phase, score) in zip(dtw_cols, phase_dtw.items()):
+                        col.metric(
+                            f"{phase} ({phase_counts.get(phase, 0)}seg)",
+                            f"{score:.0%}"
+                        )
+            else:
+                m1, m2, m3 = st.columns(3)
+                m1.metric(f"{res.get('exercise_type', '운동')} 횟수",
+                          f"{res.get('exercise_count', 0)}회")
+                m2.metric("오류 프레임",
+                          f"{len(error_frames)}개",
+                          delta=f"{len(error_frames)}/{len(frame_scores)}",
+                          delta_color="inverse")
+                m3.metric("평균 자세 점수", f"{avg_score:.0%}")
 
             # ── 프레임별 점수 차트 (Phase별) ──
             st.divider()
@@ -426,6 +517,15 @@ if uploaded is not None:
             if frame_scores:
                 avg_score_val = sum(fs["score"] for fs in frame_scores) / len(frame_scores)
 
+            # DTW + 종합 점수 계산
+            export_dtw_result = res.get("dtw_result")
+            export_dtw_score = None
+            export_combined_score = None
+            if export_dtw_result and export_dtw_result.get("overall_dtw_score") is not None:
+                export_dtw_score = export_dtw_result["overall_dtw_score"]
+                if avg_score_val is not None:
+                    export_combined_score = round(avg_score_val * 0.7 + export_dtw_score * 0.3, 4)
+
             export_data = {
                 "video": res["video_name"],
                 "exercise_type": res.get("exercise_type", ""),
@@ -435,6 +535,8 @@ if uploaded is not None:
                 "total_frames": res["total_frames"],
                 "extracted_keypoints": res["success_count"],
                 "avg_posture_score": round(avg_score_val, 2) if frame_scores else None,
+                "dtw_result": export_dtw_result,
+                "combined_score": export_combined_score,
                 "error_frame_count": len(error_frames),
                 "frames": [
                     {
@@ -451,6 +553,8 @@ if uploaded is not None:
                         "phase": fs["phase"],
                         "score": fs["score"],
                         "errors": fs["errors"],
+                        "details": fs.get("details", {}),
+                        "weights_used": fs.get("weights_used", {}),
                     }
                     for fs in frame_scores
                 ] if frame_scores else [],
